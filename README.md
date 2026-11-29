@@ -3,7 +3,7 @@
 
 # goconf
 
-A wrapper for a few modules I use for TOML-parsed configuration in my Go projects
+A wrapper for a few modules I use for JSON/TOML-parsed configuration in my Go projects
 
 ## Modules Used
 

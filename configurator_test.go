@@ -47,7 +47,7 @@ func fileReplace(filepath string, substrOld, substrNew string) (err error) {
 	}
 
 	var newContent string = strings.ReplaceAll(string(content), substrOld, substrNew)
-	if err = os.WriteFile(filepath, []byte(newContent), 0644); err != nil {
+	if err = os.WriteFile(filepath, []byte(newContent), 0600); err != nil {
 		err = fmt.Errorf("write file: %w", err)
 		return
 	}
@@ -62,50 +62,70 @@ func fileReplace(filepath string, substrOld, substrNew string) (err error) {
 // 4. Fill in the required fields, then try to load again with create and try behavior -> should load successfully
 func TestLoadGenericConfig(t *testing.T) {
 	type configuration struct {
-		Name    string `toml:"name" validate:"required"`
+		Name    string `json:"name" toml:"name" validate:"required"`
 		Address struct {
-			Street string `toml:"street" validate:"required"`
-			City   string `toml:"city" validate:"required"`
-		} `toml:"address" validate:"required"`
+			Street string `json:"street" toml:"street" validate:"required"`
+			City   string `json:"city" toml:"city" validate:"required"`
+		} `json:"address" toml:"address" validate:"required"`
 	}
 
-	var (
-		filePath = "./generic.toml"
-		cfg      configuration
-		err      error
-	)
+	// For each of json,toml, run the same code with a different format
+	for _, format := range []string{"json", "toml"} {
+		t.Run(format, func(t *testing.T) {
+			var (
+				filePath = fmt.Sprintf("./generic.%s", format)
+				cfg      configuration
+				err      error
+				opt      goconf.Option
+			)
 
-	// Housekeeping
-	cleanup(filePath)
-	defer cleanup(filePath)
+			switch format {
+			case "json":
+				opt = goconf.WithFormat(goconf.FormatJSON)
+			default:
+				opt = goconf.WithFormat(goconf.FormatTOML)
+			}
 
-	// Test starts here \\
+			// Housekeeping
+			cleanup(filePath)
+			defer cleanup(filePath)
 
-	// 1. No file, default behavior (reject)
-	cfg, err = goconf.LoadConfig[configuration](filePath)
-	assert.EqualError(t, err, fmt.Sprintf("config file does not exist: %s", filePath))
-	assert.Empty(t, cfg)
+			// Test starts here \\
 
-	// 2. No file, create and reject
-	cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndReject))
-	assert.EqualError(t, err, fmt.Sprintf("config file created at %s; please fill it in and try again", filePath))
-	assert.Empty(t, cfg)
+			// 1. No file, default behavior (reject)
+			cfg, err = goconf.LoadConfig[configuration](filePath, opt)
+			assert.EqualError(t, err, fmt.Sprintf("config file does not exist: %s", filePath))
+			assert.Empty(t, cfg)
 
-	// 3. There should be a file, now should fail to load because required fields are missing
-	cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry))
-	assert.Error(t, err)
-	assert.Empty(t, cfg)
+			// 2. No file, create and reject
+			cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndReject), opt)
+			assert.EqualError(t, err, fmt.Sprintf("config file created at %s; please fill it in and try again", filePath))
+			assert.Empty(t, cfg)
 
-	// 4. Fill in the file, then should load successfully
-	assert.NoError(t, fileReplace(filePath, "name = \"\"", "name = \"John Doe\""))
-	assert.NoError(t, fileReplace(filePath, "street = \"\"", "street = \"123 Main St\""))
-	assert.NoError(t, fileReplace(filePath, "city = \"\"", "city = \"Anytown\""))
+			// 3. There should be a file, now should fail to load because required fields are missing
+			cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry), opt)
+			assert.Error(t, err)
+			assert.Empty(t, cfg)
 
-	cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry))
-	assert.NoError(t, err)
-	assert.Equal(t, "John Doe", cfg.Name)
-	assert.Equal(t, "123 Main St", cfg.Address.Street)
-	assert.Equal(t, "Anytown", cfg.Address.City)
+			// 4. Fill in the file, then should load successfully
+			switch format {
+			case "json":
+				assert.NoError(t, fileReplace(filePath, "\"name\": \"\"", "\"name\": \"John Doe\""))
+				assert.NoError(t, fileReplace(filePath, "\"street\": \"\"", "\"street\": \"123 Main St\""))
+				assert.NoError(t, fileReplace(filePath, "\"city\": \"\"", "\"city\": \"Anytown\""))
+			default:
+				assert.NoError(t, fileReplace(filePath, "name = \"\"", "name = \"John Doe\""))
+				assert.NoError(t, fileReplace(filePath, "street = \"\"", "street = \"123 Main St\""))
+				assert.NoError(t, fileReplace(filePath, "city = \"\"", "city = \"Anytown\""))
+			}
+
+			cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry), opt)
+			assert.NoError(t, err)
+			assert.Equal(t, "John Doe", cfg.Name)
+			assert.Equal(t, "123 Main St", cfg.Address.Street)
+			assert.Equal(t, "Anytown", cfg.Address.City)
+		})
+	}
 }
 
 // TestMoreComplexConfig will:
@@ -113,82 +133,117 @@ func TestLoadGenericConfig(t *testing.T) {
 // 2. Modify the file to have an invalid age, then try to load again with create and try behavior -> should error because age is less than 21
 func TestMoreComplexConfig(t *testing.T) {
 	type configuration struct {
-		Name    string `toml:"name" default:"John Doe" validate:"required"`
-		Age     int    `toml:"age" default:"30" validate:"required,gte=21"`
+		Name    string `json:"name" toml:"name" default:"John Doe" validate:"required"`
+		Age     int    `json:"age" toml:"age" default:"30" validate:"required,gte=21"`
 		Address struct {
-			Street string `toml:"street" default:"123 Main St" validate:"required"`
+			Street string `json:"street" toml:"street" default:"123 Main St" validate:"required"`
 			City   string `toml:"city" default:"Anytown" validate:"required"`
-		} `toml:"address" validate:"required"`
-		Hobbies []string `toml:"hobbies" default:"[\"reading\", \"hiking\"]"`
+		} `json:"address" toml:"address" validate:"required"`
+		Hobbies []string `json:"hobbies" toml:"hobbies" default:"[\"reading\", \"hiking\"]"`
 	}
 
-	var (
-		filePath = "./complex.toml"
-		cfg      configuration
-		err      error
-	)
+	for _, format := range []string{"json", "toml"} {
+		t.Run(format, func(t *testing.T) {
+			var (
+				filePath = fmt.Sprintf("./complex.%s", format)
+				cfg      configuration
+				err      error
+				opt      goconf.Option
+			)
 
-	// Housekeeping
-	cleanup(filePath)
-	defer cleanup(filePath)
+			switch format {
+			case "json":
+				opt = goconf.WithFormat(goconf.FormatJSON)
+			default:
+				opt = goconf.WithFormat(goconf.FormatTOML)
+			}
 
-	// Test starts here \\
+			// Housekeeping
+			cleanup(filePath)
+			defer cleanup(filePath)
 
-	// Load config with create and try behavior, should create the file and then load successfully with defaults
-	cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry))
-	assert.NoError(t, err)
-	assert.Equal(t, "John Doe", cfg.Name)
-	assert.Equal(t, 30, cfg.Age)
-	assert.Equal(t, "123 Main St", cfg.Address.Street)
-	assert.Equal(t, "Anytown", cfg.Address.City)
-	assert.Equal(t, []string{"reading", "hiking"}, cfg.Hobbies)
+			// Test starts here \\
 
-	// Make them unable to drink in America
-	assert.NoError(t, fileReplace(filePath, "age = 30", "age = 20"))
+			// Load config with create and try behavior, should create the file and then load successfully with defaults
+			cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry), opt)
+			assert.NoError(t, err)
+			assert.Equal(t, "John Doe", cfg.Name)
+			assert.Equal(t, 30, cfg.Age)
+			assert.Equal(t, "123 Main St", cfg.Address.Street)
+			assert.Equal(t, "Anytown", cfg.Address.City)
+			assert.Equal(t, []string{"reading", "hiking"}, cfg.Hobbies)
 
-	cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry))
-	assert.Error(t, err)
-	assert.Empty(t, cfg)
+			// Make them unable to drink in America
+			switch format {
+			case "json":
+				assert.NoError(t, fileReplace(filePath, "\"age\": 30", "\"age\": 20"))
+			default:
+				assert.NoError(t, fileReplace(filePath, "age = 30", "age = 20"))
+			}
+
+			cfg, err = goconf.LoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry), opt)
+			assert.Error(t, err)
+			assert.Empty(t, cfg)
+		})
+	}
 }
 
 func TestMustLoadConfig(t *testing.T) {
 	type configuration struct {
-		Name string `toml:"name" validate:"required"`
+		Name string `json:"name" toml:"name" validate:"required"`
 	}
 
-	var (
-		filePath = "./mustload.toml"
-		cfg      configuration
-	)
+	for _, format := range []string{"json", "toml"} {
+		t.Run(format, func(t *testing.T) {
+			var (
+				filePath = fmt.Sprintf("./mustload.%s", format)
+				cfg      configuration
+				opt      goconf.Option
+			)
 
-	// Housekeeping
-	cleanup(filePath)
-	defer cleanup(filePath)
+			switch format {
+			case "json":
+				opt = goconf.WithFormat(goconf.FormatJSON)
+			default:
+				opt = goconf.WithFormat(goconf.FormatTOML)
+			}
 
-	// Test starts here \\
+			// Housekeeping
+			cleanup(filePath)
+			defer cleanup(filePath)
 
-	// 1. No file, should panic
-	assert.PanicsWithError(t, fmt.Sprintf("config file does not exist: %s", filePath), func() {
-		goconf.MustLoadConfig[configuration](filePath)
-	})
+			// Test starts here \\
 
-	// 2. Create file but don't fill in required fields, should panic
-	assert.Panics(t, func() {
-		goconf.MustLoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndReject))
-	})
+			// 1. No file, should panic
+			assert.PanicsWithError(t, fmt.Sprintf("config file does not exist: %s", filePath), func() {
+				goconf.MustLoadConfig[configuration](filePath, opt)
+			})
 
-	cleanup(filePath) // Clean up the file created in step 2
+			// 2. Create file but don't fill in required fields, should panic
+			assert.Panics(t, func() {
+				goconf.MustLoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndReject), opt)
+			})
 
-	// 3. Create file and try to load, should panic because required fields are missing
-	assert.Panics(t, func() {
-		goconf.MustLoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry))
-	})
+			cleanup(filePath) // Clean up the file created in step 2
 
-	// 4. Fill in required fields, then should load successfully
-	assert.NoError(t, fileReplace(filePath, "name = \"\"", "name = \"John Doe\""))
-	assert.NotPanics(t, func() {
-		cfg = goconf.MustLoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry))
-	})
+			// 3. Create file and try to load, should panic because required fields are missing
+			assert.Panics(t, func() {
+				goconf.MustLoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry), opt)
+			})
 
-	assert.Equal(t, "John Doe", cfg.Name)
+			// 4. Fill in required fields, then should load successfully
+			switch format {
+			case "json":
+				assert.NoError(t, fileReplace(filePath, "\"name\": \"\"", "\"name\": \"John Doe\""))
+			default:
+				assert.NoError(t, fileReplace(filePath, "name = \"\"", "name = \"John Doe\""))
+			}
+
+			assert.NotPanics(t, func() {
+				cfg = goconf.MustLoadConfig[configuration](filePath, goconf.WithNewFileBehavior(goconf.NewFileBehaviorCreateAndTry), opt)
+			})
+
+			assert.Equal(t, "John Doe", cfg.Name)
+		})
+	}
 }

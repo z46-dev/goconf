@@ -5,7 +5,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/BurntSushi/toml"
 	"github.com/creasty/defaults"
 	"github.com/go-playground/validator/v10"
 )
@@ -27,18 +26,23 @@ func createDefaultConfig[ConfigType any](path string, opts _options) (err error)
 
 	// 2. Create / truncate the file
 	var file *os.File
-	if file, err = os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644); err != nil {
+	if file, err = os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600); err != nil {
 		err = fmt.Errorf("create config file: %w", err)
 		return
 	}
 
 	defer file.Close()
 
-	// 3. Encode as TOML
-	var encoder *toml.Encoder = toml.NewEncoder(file)
-	encoder.Indent = strings.Repeat(" ", opts.indentSpaces)
-	if err = encoder.Encode(cfg); err != nil {
-		err = fmt.Errorf("encode toml: %w", err)
+	// 3. Encode format as specified
+	var coder *formatCoder = coderFor(opts.format)
+	if coder == nil {
+		err = fmt.Errorf("no coder registered for format: %d", opts.format)
+		return
+	}
+
+	if err = coder.Encode(file, cfg, strings.Repeat(" ", opts.indentSpaces)); err != nil {
+		err = fmt.Errorf("encode config: %w", err)
+		return
 	}
 
 	return
@@ -52,7 +56,7 @@ func LoadConfig[ConfigType any](path string, options ...Option) (config ConfigTy
 		return
 	}
 
-	// Apply struct defaults BEFORE loading TOML (so TOML overrides)
+	// Apply struct defaults BEFORE loading the data (so the data overrides it)
 	if err = defaults.Set(&config); err != nil {
 		err = fmt.Errorf("set defaults: %w", err)
 		return
@@ -81,9 +85,22 @@ func LoadConfig[ConfigType any](path string, options ...Option) (config ConfigTy
 		}
 	}
 
-	// Decode TOML file into struct
-	if _, err = toml.DecodeFile(path, &config); err != nil {
-		err = fmt.Errorf("decode toml: %w", err)
+	// Decode the config file into the struct based on file format
+	var coder *formatCoder = coderFor(opts.format)
+	if coder == nil {
+		err = fmt.Errorf("no coder registered for format: %d", opts.format)
+		return
+	}
+
+	var file *os.File
+	if file, err = os.Open(path); err != nil {
+		err = fmt.Errorf("open config file: %w", err)
+		return
+	}
+
+	defer file.Close()
+	if err = coder.Decode(file, &config); err != nil {
+		err = fmt.Errorf("decode config: %w", err)
 		return
 	}
 
